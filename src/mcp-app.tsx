@@ -652,10 +652,33 @@ const excalidrawLogo = <svg
   const discordIcon = <svg focusable="false" role="img" viewBox="0 0 20 20"  fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g stroke-width="1.25"><path d="M7.5 10.833a.833.833 0 1 0 0-1.666.833.833 0 0 0 0 1.666ZM12.5 10.833a.833.833 0 1 0 0-1.666.833.833 0 0 0 0 1.666ZM6.25 6.25c2.917-.833 4.583-.833 7.5 0M5.833 13.75c2.917.833 5.417.833 8.334 0"></path><path d="M12.917 14.167c0 .833 1.25 2.5 1.666 2.5 1.25 0 2.361-1.39 2.917-2.5.556-1.39.417-4.861-1.25-9.584-1.214-.846-2.5-1.116-3.75-1.25l-.833 2.084M7.083 14.167c0 .833-1.13 2.5-1.526 2.5-1.191 0-2.249-1.39-2.778-2.5-.529-1.39-.397-4.861 1.19-9.584 1.157-.846 2.318-1.116 3.531-1.25l.833 2.084"></path></g></svg>
 
 
-export function ExcalidrawAppCore({ app }: { app: App }) {
+interface PendingMcpEvents {
+  partial?: any;
+  final?: any;
+  result?: any;
+  hostCtx?: any;
+}
+
+interface McpEventListeners {
+  onPartial?: (args: any) => void;
+  onFinal?: (args: any) => void;
+  onResult?: (result: any) => void;
+  onHostCtx?: (ctx: any) => void;
+}
+
+export function ExcalidrawAppCore({
+  app,
+  pendingEvents,
+  eventListeners,
+}: {
+  app: App;
+  pendingEvents?: React.MutableRefObject<PendingMcpEvents>;
+  eventListeners?: React.MutableRefObject<McpEventListeners>;
+}) {
   const [toolInput, setToolInput] = useState<any>(null);
   const [inputIsFinal, setInputIsFinal] = useState(false);
   const [displayMode, setDisplayMode] = useState<"inline" | "fullscreen">("inline");
+  const [inlineEditFallback, setInlineEditFallback] = useState(false);
   const [elements, setElements] = useState<any[]>([]);
   const [userEdits, setUserEdits] = useState<any[] | null>(null);
   const [containerHeight, setContainerHeight] = useState<number | null>(null);
@@ -684,9 +707,23 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
     try {
       const result = await appRef.current.requestDisplayMode({ mode: newMode });
       fsLog(`requestDisplayMode result: ${result.mode}`);
-      setDisplayMode(result.mode as "inline" | "fullscreen");
+      if (newMode === "fullscreen" && result.mode !== "fullscreen") {
+        // Host only supports inline displayMode — fall back to opening the editor inline
+        setInlineEditFallback(true);
+        setDisplayMode("fullscreen");
+      } else {
+        setInlineEditFallback(false);
+        setDisplayMode(result.mode as "inline" | "fullscreen");
+      }
     } catch (err) {
       fsLog(`requestDisplayMode FAILED: ${err}`);
+      if (newMode === "fullscreen") {
+        setInlineEditFallback(true);
+        setDisplayMode("fullscreen");
+      } else {
+        setInlineEditFallback(false);
+        setDisplayMode("inline");
+      }
     }
   }, [displayMode, elements.length, inputIsFinal]);
 
@@ -713,15 +750,15 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
 
   // Set explicit height on html/body in fullscreen (position:fixed doesn't give body height in iframes)
   useEffect(() => {
-    if (displayMode === "fullscreen" && containerHeight) {
-      const h = `${containerHeight}px`;
+    if (displayMode === "fullscreen" && (containerHeight || inlineEditFallback)) {
+      const h = `${containerHeight ?? 600}px`;
       document.documentElement.style.height = h;
       document.body.style.height = h;
     } else {
       document.documentElement.style.height = "";
       document.body.style.height = "";
     }
-  }, [displayMode, containerHeight]);
+  }, [displayMode, containerHeight, inlineEditFallback]);
 
   // Mount editor when entering fullscreen
   useEffect(() => {
@@ -770,7 +807,7 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
   // Keep elementsRef in sync for ontoolresult handler (which captures closure once)
   useEffect(() => { elementsRef.current = elements; }, [elements]);
 
-  // Set up MCP event handlers when app is provided
+  // Set up MCP event handlers when app is provided (and replay any events buffered before mount)
   useEffect(() => {
     appRef.current = app;
     _logFn = (msg) => { try { app.sendLog({ level: "info", logger: "FS", data: msg }); } catch {} };
@@ -780,7 +817,7 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
     if (initCtx?.containerDimensions?.height) setContainerHeight(initCtx.containerDimensions.height);
     if (initCtx?.safeAreaInsets) setSafeAreaInsets(initCtx.safeAreaInsets);
 
-    app.onhostcontextchanged = (ctx: any) => {
+    const handleHostCtx = (ctx: any) => {
       if (ctx.containerDimensions?.height) {
         setContainerHeight(ctx.containerDimensions.height);
       }
@@ -796,25 +833,24 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
             setElements(edited);
             setUserEdits(edited);
           }
+          setInlineEditFallback(false);
         }
         setDisplayMode(ctx.displayMode as "inline" | "fullscreen");
       }
     };
 
-    app.ontoolinputpartial = async (input) => {
-      const args = (input as any)?.arguments || input;
+    const handlePartial = (args: any) => {
       setInputIsFinal(false);
       setToolInput(args);
     };
 
-    app.ontoolinput = async (input) => {
-      const args = (input as any)?.arguments || input;
+    const handleFinal = (args: any) => {
       setInputIsFinal(true);
       setToolInput(args);
     };
 
-    app.ontoolresult = (result: any) => {
-      const cpId = (result.structuredContent as { checkpointId?: string })?.checkpointId;
+    const handleResult = (result: any) => {
+      const cpId = (result?.structuredContent as { checkpointId?: string })?.checkpointId;
       if (cpId) {
         checkpointIdRef.current = cpId;
         setCheckpointId(cpId);
@@ -830,9 +866,37 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
       }
     };
 
-    app.onteardown = async () => ({});
-    app.onerror = (err) => console.error("[Excalidraw] Error:", err);
-  }, [app]);
+    if (eventListeners && pendingEvents) {
+      eventListeners.current = {
+        onHostCtx: handleHostCtx,
+        onPartial: handlePartial,
+        onFinal: handleFinal,
+        onResult: handleResult,
+      };
+      // Replay any notifications that arrived during app.connect() before mount
+      const pending = pendingEvents.current;
+      if (pending.hostCtx) handleHostCtx(pending.hostCtx);
+      if (pending.final) {
+        handleFinal(pending.final);
+      } else if (pending.partial) {
+        handlePartial(pending.partial);
+      }
+      if (pending.result) handleResult(pending.result);
+    } else {
+      app.onhostcontextchanged = handleHostCtx;
+      app.ontoolinputpartial = async (input) => {
+        const args = (input as any)?.arguments || input;
+        handlePartial(args);
+      };
+      app.ontoolinput = async (input) => {
+        const args = (input as any)?.arguments || input;
+        handleFinal(args);
+      };
+      app.ontoolresult = handleResult;
+      app.onteardown = async () => ({});
+      app.onerror = (err) => console.error("[Excalidraw] Error:", err);
+    }
+  }, [app, eventListeners, pendingEvents]);
 
   // Track narrow viewport for mobile layout adjustments
   useEffect(() => {
@@ -862,7 +926,10 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
   }, [displayMode, isNarrow, safeAreaInsets]);
 
   return (
-    <main className={`main${displayMode === "fullscreen" ? " fullscreen" : ""}`} style={displayMode === "fullscreen" && containerHeight ? { height: containerHeight } : undefined}>
+    <main
+      className={`main${displayMode === "fullscreen" ? " fullscreen" : ""}`}
+      style={displayMode === "fullscreen" && (containerHeight || inlineEditFallback) ? { height: containerHeight ?? 600 } : undefined}
+    >
       {displayMode === "inline" && (
         <div className="toolbar">
           <ShareButton
@@ -900,17 +967,29 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
             theme="light"
             onChange={(els) => onEditorChange(app, els)}
             renderTopRightUI={isNarrow ? undefined : () => (
-              <ShareButton
-                onConfirm={async () => {
-                  if (excalidrawApi) {
-                    const elements = excalidrawApi.getSceneElements();
-                    const appState = excalidrawApi.getAppState();
-                    const files = excalidrawApi.getFiles();
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {inlineEditFallback && (
+                  <button
+                    className="app-button"
+                    style={{ width: "auto", padding: "0 10px" }}
+                    onClick={toggleFullscreen}
+                    title="Exit edit mode"
+                  >
+                    <span style={{ fontSize: "0.75rem", fontWeight: 500 }}>Done</span>
+                  </button>
+                )}
+                <ShareButton
+                  onConfirm={async () => {
+                    if (excalidrawApi) {
+                      const elements = excalidrawApi.getSceneElements();
+                      const appState = excalidrawApi.getAppState();
+                      const files = excalidrawApi.getFiles();
 
-                    await shareToExcalidraw({ elements, appState, files }, app);
-                  }
-                }}
-              />
+                      await shareToExcalidraw({ elements, appState, files }, app);
+                    }
+                  }}
+                />
+              </div>
             )}
           >
             <MainMenu>
@@ -995,12 +1074,39 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
 }
 
 export function ExcalidrawApp() {
+  const pendingEvents = useRef<PendingMcpEvents>({});
+  const eventListeners = useRef<McpEventListeners>({});
+
   const { app, error } = useApp({
     appInfo: { name: "Excalidraw", version: "1.0.0" },
     capabilities: {},
+    onAppCreated: (createdApp) => {
+      // Register handlers BEFORE app.connect() so hosts that deliver tool input/result
+      // immediately after ui/notifications/initialized never drop them.
+      createdApp.onhostcontextchanged = (ctx: any) => {
+        pendingEvents.current.hostCtx = ctx;
+        eventListeners.current.onHostCtx?.(ctx);
+      };
+      createdApp.ontoolinputpartial = async (input) => {
+        const args = (input as any)?.arguments || input;
+        pendingEvents.current.partial = args;
+        eventListeners.current.onPartial?.(args);
+      };
+      createdApp.ontoolinput = async (input) => {
+        const args = (input as any)?.arguments || input;
+        pendingEvents.current.final = args;
+        eventListeners.current.onFinal?.(args);
+      };
+      createdApp.ontoolresult = (result: any) => {
+        pendingEvents.current.result = result;
+        eventListeners.current.onResult?.(result);
+      };
+      createdApp.onteardown = async () => ({});
+      createdApp.onerror = (err) => console.error("[Excalidraw] Error:", err);
+    },
   });
 
   if (error) return <div className="error">ERROR: {error.message}</div>;
   if (!app) return <div className="loading">Connecting...</div>;
-  return <ExcalidrawAppCore app={app} />;
+  return <ExcalidrawAppCore app={app} pendingEvents={pendingEvents} eventListeners={eventListeners} />;
 }
