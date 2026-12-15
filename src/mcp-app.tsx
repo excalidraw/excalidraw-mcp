@@ -56,6 +56,19 @@ function convertRawElements(els: any[]): any[] {
   return [...converted, ...pseudos];
 }
 
+/** Wait until Excalifont can draw every character used by `els`.
+ *  convertToExcalidrawElements measures label text once, with canvas measureText,
+ *  and stores that width. If Excalifont is not loaded yet, the narrower fallback
+ *  font is measured and the hand-drawn text is later clipped at both ends.
+ *  Passing the actual text makes the browser load every unicode-range face needed
+ *  (FontFaceSet.load with no text only checks the face that covers a space). */
+async function loadFontsFor(els: any[]): Promise<void> {
+  const text = els.map((el: any) => (el?.label?.text ?? el?.text ?? "")).join("") || "A";
+  try {
+    await document.fonts.load("20px Excalifont", text);
+  } catch {}
+}
+
 /** Fix SVG viewBox to 4:3 by expanding the smaller dimension and centering. */
 function fixViewBox4x3(svg: SVGSVGElement): void {
   const vb = svg.getAttribute("viewBox")?.split(" ").map(Number);
@@ -339,8 +352,9 @@ function DiagramView({ toolInput, isFinal, displayMode, onElements, editedElemen
   const renderSvgPreview = useCallback(async (els: any[], viewport: ViewportRect | null, baseElements?: any[]) => {
     if ((els.length === 0 && !baseElements?.length) || !svgRef.current) return;
     try {
-      // Wait for Virgil font to load before computing text metrics
+      // Wait for Excalifont to load before computing text metrics
       await ensureFontsLoaded();
+      await loadFontsFor([...els, ...(baseElements ?? [])]);
 
       // Convert new elements (raw → Excalidraw format)
       const convertedNew = convertRawElements(els);
@@ -449,6 +463,7 @@ function DiagramView({ toolInput, isFinal, displayMode, onElements, editedElemen
               if (cam) viewport = { x: cam.x, y: cam.y, width: cam.width, height: cam.height };
             }
             // Convert base with convertRawElements (handles both raw and already-converted)
+            await loadFontsFor(base);
             base = convertRawElements(base);
           }
           if (base && deleteIds.size > 0) {
@@ -457,7 +472,9 @@ function DiagramView({ toolInput, isFinal, displayMode, onElements, editedElemen
         }
 
         latestRef.current = drawElements;
-        // Convert new elements for fullscreen editor
+        // Convert new elements for fullscreen editor. These widths are stored in the
+        // editor scene and the checkpoint, so they must be measured with Excalifont.
+        await loadFontsFor(drawElements);
         const convertedNew = convertRawElements(drawElements);
 
         // Merge base (converted) + new converted
@@ -495,6 +512,7 @@ function DiagramView({ toolInput, isFinal, displayMode, onElements, editedElemen
           if (loadCheckpoint) {
             const saved = await loadCheckpoint(streamRestoreId);
             if (saved) {
+              await loadFontsFor(saved.elements);
               const converted = convertRawElements(saved.elements);
               restoredRef.current = { id: streamRestoreId, elements: converted };
             }
@@ -753,7 +771,9 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
         const { elements: fixed } = restore(
           { elements: sceneElements },
           null, null,
-          { refreshDimensions: true }
+          // restoreElements only runs the refreshDimensions pass when
+          // repairBindings is also set; without it this call changed nothing.
+          { refreshDimensions: true, repairBindings: true }
         );
         api.updateScene({
           elements: fixed,
