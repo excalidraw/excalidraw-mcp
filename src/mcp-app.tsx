@@ -4,7 +4,7 @@ import {  Excalidraw, exportToSvg, convertToExcalidrawElements, restore, Capture
 import morphdom from "morphdom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { initPencilAudio, playStroke } from "./pencil-audio";
-import { captureInitialElements, onEditorChange, setStorageKey, loadPersistedElements, getLatestEditedElements, setCheckpointId } from "./edit-context";
+import { captureInitialElements, updateEditorSnapshot, onEditorChange, setStorageKey, loadPersistedElements, getLatestEditedElements, setCheckpointId } from "./edit-context";
 import "./global.css";
 
 // ============================================================
@@ -743,10 +743,12 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
     if (!mountEditor || !excalidrawApi) return;
     if (editorSettled) return; // already revealed, don't redo
     const api = excalidrawApi;
+    let cancelled = false;
 
     const settle = async () => {
       try { await document.fonts.load('20px Excalifont'); } catch {}
       await document.fonts.ready;
+      if (cancelled) return;
 
       const sceneElements = api.getSceneElements();
       if (sceneElements?.length) {
@@ -760,11 +762,18 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
           captureUpdate: CaptureUpdateAction.NEVER,
         });
       }
-      requestAnimationFrame(() => setEditorSettled(true));
+      requestAnimationFrame(() => {
+        if (cancelled) return;
+        updateEditorSnapshot(api.getSceneElementsIncludingDeleted());
+        setEditorSettled(true);
+      });
     };
 
     const timer = setTimeout(settle, 200);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [mountEditor, excalidrawApi, editorSettled]);
 
   // Keep elementsRef in sync for ontoolresult handler (which captures closure once)
@@ -898,7 +907,7 @@ export function ExcalidrawAppCore({ app }: { app: App }) {
             excalidrawAPI={(api) => { setExcalidrawApi(api); fsLog(`excalidrawAPI set`); }}
             initialData={{ elements: elements as any, scrollToContent: true }}
             theme="light"
-            onChange={(els) => onEditorChange(app, els)}
+            onChange={(els) => { if (editorSettled) onEditorChange(app, els); }}
             renderTopRightUI={isNarrow ? undefined : () => (
               <ShareButton
                 onConfirm={async () => {

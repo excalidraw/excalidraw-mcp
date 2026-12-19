@@ -2,7 +2,7 @@ import type { App } from "@modelcontextprotocol/ext-apps";
 
 const DEBOUNCE_MS = 2000;
 let timer: ReturnType<typeof setTimeout> | null = null;
-let initialSnapshot: string | null = null;
+let lastEditorSnapshot: string | null = null;
 let initialElementsById: Map<string, any> = new Map();
 let storageKey: string | null = null;
 let checkpointId: string | null = null;
@@ -26,8 +26,14 @@ export function setCheckpointId(id: string) {
  * Call once after final render to capture the baseline element state.
  */
 export function captureInitialElements(elements: readonly any[]) {
-  initialSnapshot = JSON.stringify(elements.map((el: any) => el.id + ":" + (el.version ?? 0)));
   initialElementsById = new Map(elements.map((el: any) => [el.id, el]));
+}
+
+export function updateEditorSnapshot(elements: readonly any[]) {
+  const snapshot = JSON.stringify(elements.map((el) => el.id + ":" + (el.version ?? 0)));
+  if (snapshot === lastEditorSnapshot) return false;
+  lastEditorSnapshot = snapshot;
+  return true;
 }
 
 /** Compute a compact diff between initial and current elements. */
@@ -94,8 +100,7 @@ export function getLatestEditedElements(): any[] | null {
  * (debounced). Does NOT call setState to avoid infinite re-render loops.
  */
 export function onEditorChange(app: App, elements: readonly any[]) {
-  const currentSnapshot = JSON.stringify(elements.map((el: any) => el.id + ":" + (el.version ?? 0)));
-  if (currentSnapshot === initialSnapshot) return;
+  if (!updateEditorSnapshot(elements)) return;
 
   const live = [...elements].filter((el: any) => !el.isDeleted);
   latestEditedElements = live;
