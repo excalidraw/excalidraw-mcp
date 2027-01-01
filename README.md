@@ -14,6 +14,19 @@ Works with any client that supports [MCP Apps](https://modelcontextprotocol.io/d
 
 For apps that don't yet have an official integration, you can add a custom MCP / connector (naming can vary between apps).
 
+#### Agent Foundation (a13n)
+
+Excalidraw is included as a built-in remote MCP preset (no auth required) in [Agent Foundation (a13n)](https://a13n.dev/integrations/#excalidraw-app-demo), or import this Harness UI MCP server definition:
+
+```yaml
+schema_version: "2"
+kind: mcp_server
+id: mcp-excalidraw-app-demo
+name: Excalidraw
+transport:
+  url: https://mcp.excalidraw.com
+```
+
 ### Local
 
 **Option A: Download Extension**
